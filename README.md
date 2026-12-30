@@ -27,7 +27,7 @@ Sơ đồ thiết kế (kiến trúc, ERD, use case, tuần tự tìm kiếm, m�
 CK_v2/
 ├── backend/     FastAPI: app/ (api, core, models, schemas, services), alembic/ (migration), tests/ (pytest)
 ├── frontend/    React 18 + TypeScript + Vite + Tailwind: src/ (pages, components, api, hooks, lib)
-├── pipeline/    ETL Excel, tách từ (pyvi), TF-IDF + KMeans, sinh dữ liệu mô phỏng; chạy độc lập: python -m pipeline.<lệnh>
+├── pipeline/    ETL Excel, tách từ (pyvi), TF-IDF + KMeans, tạo embedding (Ollama), sinh dữ liệu mô phỏng; chạy độc lập: python -m pipeline.<lệnh>
 ├── e2e/         Playwright: tests/ (kịch bản đầu cuối, chụp ảnh), playwright.config.ts
 ├── scripts/     kiem_tra_toan_bo.ps1|.sh (kiểm tra một lệnh), chay_dev.ps1 (bật dev)
 ├── docs/        KE_HOACH.md, API.md (hợp đồng API), TIEN_DO.md, diagrams/*.mmd
@@ -38,6 +38,7 @@ CK_v2/
 
 ## Yêu cầu
 - PostgreSQL 18 (có gói contrib: `unaccent`, `pg_trgm`, `fuzzystrmatch`), Python 3.13, Node 24.
+- **Ollama** (tùy chọn, dùng cho Chatbot RAG cục bộ): kéo sẵn 2 model mặc định `qwen2.5:7b` (chat) và `nomic-embed-text` (embedding).
 - Windows (các lệnh dưới dùng `backend\.venv\Scripts\python`; trên Linux/macOS đổi thành `backend/.venv/bin/python`).
 
 ## Cài đặt từ đầu
@@ -48,7 +49,7 @@ Chạy tại thư mục gốc `CK_v2` (PowerShell hoặc Git Bash).
    psql -U postgres -c "CREATE DATABASE thu_vien_v2"
    ```
    Các extension được bật tự động khi chạy migration (cần quyền tạo extension).
-2. **Cấu hình**: sao chép `.env.example` thành `.env`, sửa `DATABASE_URL` (mật khẩu PostgreSQL) và `JWT_SECRET`. Không commit `.env`.
+2. **Cấu hình**: sao chép `.env.example` thành `.env`, sửa `DATABASE_URL` (mật khẩu PostgreSQL) và `JWT_SECRET`. Nếu dùng Chatbot RAG với Ollama khác mặc định, chỉnh thêm `OLLAMA_BASE_URL`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBED_MODEL`. Không commit `.env`.
 3. **Python**: tạo venv và cài gói cho cả backend và pipeline:
    ```bash
    python -m venv backend/.venv
@@ -61,7 +62,14 @@ Chạy tại thư mục gốc `CK_v2` (PowerShell hoặc Git Bash).
    backend/.venv/Scripts/python -m pipeline.reset
    ```
    Kết quả mong đợi: 3.400 tư liệu, 5.817 bản sao, 63 người dùng, 400 lượt mượn, 8.000 log, 1.500 lượt đọc, 12 chủ đề.
-6. **E2E (chỉ khi chạy Playwright)**: `cd e2e && npm install && npx playwright install chromium`
+6. **Tạo embedding cho Chatbot RAG (tùy chọn, cần bật Ollama)**:
+   ```bash
+   ollama pull qwen2.5:7b
+   ollama pull nomic-embed-text
+   backend/.venv/Scripts/python -m pipeline.tao_embedding
+   ```
+   Tạo vector embedding cho 3.400 tư liệu và các bản mềm PDF đã số hóa (thêm `--lai` để tạo lại toàn bộ).
+7. **E2E (chỉ khi chạy Playwright)**: `cd e2e && npm install && npx playwright install chromium`
 
 > Không dùng `TRUNCATE ... CASCADE` để dọn dữ liệu: lệnh này xóa cả các bảng có khóa ngoại. Luôn dựng lại bằng `pipeline.reset`.
 
@@ -82,6 +90,12 @@ Hàm SQL `tim_tai_lieu` (migration `0004`), dùng chung cho API, gợi ý khi g�
 2. **Sửa lỗi gõ**: nếu cụm gõ có ≤ 3 kết quả, tìm cụm gần nhất trong từ vựng tiêu đề (bảng `cum_tu`, Levenshtein chèn/xóa 1, thay 2, đổi chỗ hai ký tự liền nhau 1) và phổ biến hơn hẳn. Có cụm sửa thì kết quả là của cụm sửa (bản gõ nguyên văn xếp sau).
 
 Giao diện làm như các công cụ tìm kiếm phổ biến: gõ `lu tru` hiện "Đang hiện kết quả cho **lưu trữ**. Tìm chính xác “lu tru”"; bấm vào thì gọi lại `/api/tim-kiem?...&chinh_xac=1` (chỉ khớp nguyên văn) và hỏi "Có phải bạn muốn tìm lưu trữ?". API trả `goi_y_sua` (cụm gần đúng) và `da_sua` (cụm đã dùng để tìm, `null` khi không sửa hoặc `chinh_xac=1`); chi tiết ở `docs/API.md`. Đánh giá: `backend/.venv/Scripts/python -m pipeline.danh_gia_tim_kiem` → `outputs/reports/danh_gia_tim_kiem_sau.md`.
+
+## Chatbot RAG (Ollama cục bộ)
+Trợ lý thư viện (`backend/app/services/rag.py`, `backend/app/api/routes/chat.py`, migration `0005`) hoạt động hoàn toàn cục bộ qua Ollama:
+- **Hybrid Retrieval**: kết hợp full-text search (`tim_tai_lieu`) và tìm kiếm vector (cosine similarity trên bảng `tai_lieu_embedding` và `ban_mem_chunk` bằng `nomic-embed-text`, gộp điểm theo RRF), sau đó gọi `qwen2.5:7b` để trả lời dựa trên ngữ cảnh trích xuất (có trích dẫn ký hiệu, tồn kho bản sao và số trang PDF).
+- **Lập chỉ mục bản mềm PDF**: khi thủ thư tải lên bản mềm PDF, tác vụ nền tự trích xuất văn bản từng trang bằng `PyMuPDF`, chia đoạn có gối đầu và tạo embedding. Truy xuất đoạn trích tuân thủ phân quyền `cong_khai` / `noi_bo` (khách chưa đăng nhập không thấy nội dung PDF nội bộ).
+- **Giao diện**: hộp thoại chat nổi ở góc màn hình (tra cứu toàn kho) và nút hỏi đáp theo ngữ cảnh trên trang chi tiết tư liệu; lưu lịch sử theo phiên (`chat_phien`, `chat_tin_nhan`) và hỗ trợ đánh giá hữu ích/chưa hữu ích.
 
 ## Tài khoản demo (dữ liệu mô phỏng)
 | Vai trò | Tên đăng nhập | Mật khẩu |
@@ -130,7 +144,8 @@ Sau demo: `backend/.venv/Scripts/python -m pipeline.reset` để về trạng th
 - **Mã vấn đề** (QTVP, LTH, VB…) chưa có bảng giải nghĩa gốc; giao diện hiện mã, thủ thư nhập giải nghĩa ở Quản lý.
 - **Trùng tiêu đề**: cùng một tác phẩm có thể nhập ở hai sheet (ví dụ cả "Kỷ yếu" và "Sách"), nên xuất hiện hai dòng cùng tiêu đề trong bảng nên số hóa. Điểm lan tỏa đã bỏ cặp trùng tiêu đề, nhưng hai dòng này vẫn tách rời.
 - **Tìm kiếm** chỉ khớp **cụm liền** (sau khi bỏ dấu) và sửa lỗi gõ khi cụm gõ có ≤ 3 kết quả. Chủ đích: đảo thứ tự từ ghép không khớp ("hồ sơ lưu trữ" không ra "lưu trữ hồ sơ"), không có từ đồng nghĩa; gõ một phần từ ("luu tr") chỉ có ở gợi ý khi gõ. Khi đã tự sửa, kết quả là của cụm sửa, kèm lối "Tìm chính xác" (`chinh_xac=1`). Bộ ca đánh giá đạt 41/41 (`outputs/reports/danh_gia_tim_kiem_sau.md`); ngưỡng sửa lỗi chọn trên chính kho này nên có nguy cơ khớp quá với bộ ca.
-- **Bản mềm** chỉ là PDF (≤ 20 MB, kiểm tra chữ ký `%PDF`); chưa OCR, chưa tìm trong nội dung. PDF mẫu chỉ là tệp tối thiểu.
+- **Bản mềm** chỉ là PDF (≤ 20 MB, kiểm tra chữ ký `%PDF`); chưa OCR, chưa tìm trong nội dung bằng thanh tìm kiếm chính (nội dung văn bản PDF hiện được trích xuất và lập chỉ mục riêng cho Chatbot RAG). PDF mẫu chỉ là tệp tối thiểu.
+- **Chatbot RAG** cần chạy Ollama cục bộ (`qwen2.5:7b`, `nomic-embed-text`) và đã chạy `pipeline.tao_embedding`; nếu Ollama chưa bật, chatbot báo trạng thái offline (vẫn fallback tìm kiếm từ khóa cơ bản khi kiểm tra ngữ cảnh).
 - **Phạm vi demo**: chưa gửi email, chưa quên mật khẩu, chưa đổi mật khẩu, chưa có tài khoản mới; chưa cấu hình triển khai thật (HTTPS, CORS, secret).
 - **Điểm lan tỏa** tăng theo ln(1 + lượt đọc) nên rất nhỏ so với lượt chọn/mượn (lớn nhất ≈ 5 điểm trên dữ liệu mô phỏng); nó chủ yếu xếp thứ tự trong nhóm tư liệu ít nhu cầu trực tiếp (`outputs/reports/lan_toa_truoc_sau.md`).
 - Các script dùng đường dẫn Windows (`.venv\Scripts`); trên hệ điều hành khác cần đổi.
