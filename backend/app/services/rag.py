@@ -428,8 +428,9 @@ def sinh_cau_tra_loi(
     ollama_offline = False
     try:
         tra_loi = chat_ollama(messages)
-    except OllamaKhongKhaDungError:
+    except OllamaKhongKhaDungError as exc:
         ollama_offline = True
+        ly_do = str(exc)
         if nguon:
             danh_sach = "\n".join(
                 f"- **{n['tieu_de']}** (`{n['ky_hieu']}`, còn {n['so_ban_con']}/{n['so_ban']} bản"
@@ -438,13 +439,13 @@ def sinh_cau_tra_loi(
                 for n in nguon
             )
             tra_loi = (
-                "Hiện dịch vụ AI nội bộ (Ollama) chưa bật, nhưng tôi đã tìm thấy các tư liệu liên quan "
+                f"Hiện dịch vụ AI nội bộ (Ollama) chưa sẵn sàng ({ly_do}), nhưng tôi đã tìm thấy các tư liệu liên quan "
                 f"trong danh mục thư viện:\n\n{danh_sach}\n\n"
                 "Bạn có thể bấm vào từng thẻ tư liệu bên dưới để xem chi tiết hoặc đăng ký mượn."
             )
         else:
             tra_loi = (
-                "Hiện dịch vụ AI nội bộ (Ollama) chưa bật và hệ thống tìm kiếm từ khóa cũng chưa thấy "
+                f"Hiện dịch vụ AI nội bộ (Ollama) chưa sẵn sàng ({ly_do}) và hệ thống tìm kiếm từ khóa cũng chưa thấy "
                 "tư liệu khớp trực tiếp với câu hỏi của bạn. Vui lòng thử rút gọn từ khóa hoặc dùng trang Tra cứu."
             )
 
