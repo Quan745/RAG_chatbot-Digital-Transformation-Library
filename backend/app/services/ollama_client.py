@@ -97,5 +97,15 @@ def chat_ollama(messages: list[dict[str, str]], model: str | None = None) -> str
             return noi_dung
     except OllamaKhongKhaDungError:
         raise
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            raise OllamaKhongKhaDungError(
+                f"Model '{ten_model}' chưa được tải trong Ollama (hãy chạy: ollama pull {ten_model})."
+            ) from exc
+        raise OllamaKhongKhaDungError(f"Ollama chat lỗi HTTP {exc.response.status_code}: {exc}") from exc
+    except httpx.ReadTimeout as exc:
+        raise OllamaKhongKhaDungError(
+            f"Ollama phản hồi quá {settings.OLLAMA_TIMEOUT_SECONDS:.0f}s (model '{ten_model}' đang nạp hoặc xử lý chậm)."
+        ) from exc
     except httpx.HTTPError as exc:
-        raise OllamaKhongKhaDungError(f"Không thể gọi Ollama chat ({ten_model}): {exc}") from exc
+        raise OllamaKhongKhaDungError(f"Không kết nối được Ollama tại {url}: {exc}") from exc
